@@ -44,6 +44,8 @@ Memode の更新履歴。形式は [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-05
+
 ### ✨ Added
 - ウィンドウの右上に × を追加（押すとウィンドウを隠す。中身はそのまま）
 
