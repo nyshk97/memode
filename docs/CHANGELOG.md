@@ -44,6 +44,12 @@ Memode の更新履歴。形式は [Keep a Changelog](https://keepachangelog.com
 
 ## [Unreleased]
 
+### ✨ Added
+- ウィンドウの右上に × を追加（押すとウィンドウを隠す。中身はそのまま）
+
+### 📝 Changed
+- ウィンドウの外をクリックしても隠れないように変更（隠すのは左 Shift のダブルタップ・右上の ×・メニューの「表示 / 隠す」だけ）
+
 ## [1.1.1] - 2026-10-23
 
 ### 🐛 Fixed
