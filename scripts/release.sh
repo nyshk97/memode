@@ -12,6 +12,9 @@
 #
 # push より前に失敗したら、trap が bump の commit を巻き戻す（remote には何も出ない）。
 # Claude Code のセッションから叩いてよい（submit の数分間に画面がロックされないことだけが条件）
+#
+# Sparkle の EdDSA 秘密鍵は keychain（account memode）を先に見て、無ければ Dropbox の控え（SPARKLE_KEY_FILE）で署名する。
+# Mac mini では会話が読む秘密を keychain に置かない決まりなので、鍵ファイルの方を使う（2026-12-05）
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -27,6 +30,7 @@ TAP_REPO="nyshk97/homebrew-tap"
 CASK_TOKEN="memode"
 CASK_PATH="Casks/${CASK_TOKEN}.rb"
 SPARKLE_ACCOUNT="memode"
+SPARKLE_KEY_FILE="${SPARKLE_KEY_FILE:-$HOME/Library/CloudStorage/Dropbox/secrets/sparkle-ed25519-memode-private.key}"
 SIGN_UPDATE="$REPO_ROOT/build/SourcePackages/artifacts/sparkle/Sparkle/bin/sign_update"
 APPCAST="$REPO_ROOT/dist/appcast.xml"
 CHANGELOG_PY="$REPO_ROOT/scripts/changelog.py"
@@ -90,9 +94,30 @@ if ! NOTARY_CHECK="$(xcrun notarytool history --keychain-profile "$NOTARY_PROFIL
   echo "   作り方は ~/Library/CloudStorage/Dropbox/dotfiles/.claude/references/personal-mac-apps.md の「notarize の資格情報」"
   exit 1
 fi
-if ! security find-generic-password -s "https://sparkle-project.org" -a "$SPARKLE_ACCOUNT" >/dev/null 2>&1; then
-  echo "❌ Sparkle の EdDSA 秘密鍵（keychain account '${SPARKLE_ACCOUNT}'）が無い"
-  echo "   復元: build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account $SPARKLE_ACCOUNT -f ~/Library/CloudStorage/Dropbox/secrets/sparkle-ed25519-memode-private.key"
+if security find-generic-password -s "https://sparkle-project.org" -a "$SPARKLE_ACCOUNT" >/dev/null 2>&1; then
+  SIGN_KEY_ARGS=(--account "$SPARKLE_ACCOUNT")
+  echo "  Sparkle の鍵: keychain（account ${SPARKLE_ACCOUNT}）"
+elif [ -r "$SPARKLE_KEY_FILE" ]; then
+  # 違う鍵で署名すると、入っている Memode が更新を「署名が合わない」で断る。アプリの公開鍵（SUPublicEDKey）と合うかを先に見る。
+  # 鍵ファイルは ed25519 の 32 バイトの seed の base64。PKCS#8 の頭を付けて openssl に公開鍵を作らせる（値は表示しない）。
+  # macOS の /usr/bin/openssl（LibreSSL）は ed25519 を読めないので Homebrew の openssl を使う
+  OPENSSL_BIN="$(command -v /opt/homebrew/bin/openssl || command -v openssl)"
+  WANT_PUB="$(sed -n 's/^ *SUPublicEDKey: *//p' project.yml | head -1)"
+  GOT_PUB="$( { printf '302e020100300506032b657004220420' | xxd -r -p; base64 -d < "$SPARKLE_KEY_FILE" | head -c 32; } \
+    | "$OPENSSL_BIN" pkey -inform DER -pubout -outform DER 2>/dev/null | tail -c 32 | base64 || true)"
+  if [ -z "$GOT_PUB" ]; then
+    echo "❌ 鍵ファイル ${SPARKLE_KEY_FILE} から公開鍵を作れない（Homebrew の openssl が要る: ${OPENSSL_BIN}）"
+    exit 1
+  fi
+  if [ "$GOT_PUB" != "$WANT_PUB" ]; then
+    echo "❌ 鍵ファイル ${SPARKLE_KEY_FILE} がアプリの公開鍵（project.yml の SUPublicEDKey）と合わない"
+    exit 1
+  fi
+  SIGN_KEY_ARGS=(--ed-key-file "$SPARKLE_KEY_FILE")
+  echo "  Sparkle の鍵: ${SPARKLE_KEY_FILE}（公開鍵と一致）"
+else
+  echo "❌ Sparkle の EdDSA 秘密鍵が無い（keychain account '${SPARKLE_ACCOUNT}' にも ${SPARKLE_KEY_FILE} にも）"
+  echo "   keychain に入れるなら: build/SourcePackages/artifacts/sparkle/Sparkle/bin/generate_keys --account $SPARKLE_ACCOUNT -f <鍵ファイル>"
   exit 1
 fi
 
@@ -122,7 +147,7 @@ SHA256="$(shasum -a 256 "$DIST_ZIP" | awk '{print $1}')"
 # ===== Sparkle: EdDSA 署名 + appcast =====
 [ -x "$SIGN_UPDATE" ] || { echo "❌ sign_update が無い: $SIGN_UPDATE"; exit 1; }
 echo "🔏 Sparkle の EdDSA 署名を付けています..."
-ED_ATTRS="$("$SIGN_UPDATE" --account "$SPARKLE_ACCOUNT" "$DIST_ZIP")"
+ED_ATTRS="$("$SIGN_UPDATE" "${SIGN_KEY_ARGS[@]}" "$DIST_ZIP")"
 case "$ED_ATTRS" in
   *sparkle:edSignature=*) ;;
   *) echo "❌ sign_update の出力が想定と違う: $ED_ATTRS"; exit 1 ;;

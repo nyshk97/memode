@@ -86,7 +86,9 @@
   ほかの経路（xcodebuild と gh release create を直接叩く等）を書き足さない（署名・公証が抜けた版が出る）
 - 配布物は配信用の public リポジトリ `nyshk97/memode-releases` の GitHub Release に置き、Sparkle の feed は
   `releases/latest/download/appcast.xml`。cask は `nyshk97/homebrew-tap` の `Casks/memode.rb`（リリースで自動更新）。`memode` コマンドは cask の `binary` で入る
-- Sparkle の EdDSA 鍵は keychain の account `memode`。控えは `~/Library/CloudStorage/Dropbox/secrets/sparkle-ed25519-memode-private.key`
+- Sparkle の EdDSA 鍵は keychain の account `memode`。控えは `~/Library/CloudStorage/Dropbox/secrets/sparkle-ed25519-memode-private.key`。
+  keychain に無ければ `release.sh` はこの控えで署名する（`SPARKLE_KEY_FILE` で差し替え可。アプリの公開鍵と合うかを先に確かめる）。
+  Mac mini では会話が読む秘密を keychain に置かない決まりなので、mini からのリリースはこちらを通る
 - 署名の ID は `scripts/gen-signing-xcconfig.sh` が keychain から決める（public リポジトリなので Team ID もハッシュも書かない）
 - アイコンは `mise run icon`（`scripts/make-icon.swift`）で作り直す。生成した PNG はコミットする
 - 常用版（Memode）と dev 版（Memode-dev）を同時に動かすと、左 Shift のダブルタップで両方が反応する。開発しないときは dev 版を止める
