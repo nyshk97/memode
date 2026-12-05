@@ -48,22 +48,11 @@ final class PanelController: NSObject, NSWindowDelegate {
     private let backdrop = PanelController.makeBackdrop()
 
     var isVisible: Bool { panel.isVisible }
-    /// 出す直前に前面にいたアプリ（activating のとき、ダブルタップで隠したらここへ戻す）
+    /// 出す直前に前面にいたアプリ（activating のとき、隠したらここへ戻す）
     private(set) var previousApp: NSRunningApplication?
-    /// フォーカスが外れて隠した時刻（メニューバーの「表示 / 隠す」を押したとき、その操作で
-    /// フォーカスが外れて隠れた直後にまた出してしまわないように使う）
-    private(set) var lastFocusLostHideAt: Date?
     /// 出したとき（開いているファイルが外で書き換わったかを確かめる）・隠したとき（セッションをすぐ保存する）
     var onShow: (() -> Void)?
     var onHide: (() -> Void)?
-    /// mycast（クリップボード履歴を持つランチャー）か。dev 版の自走の検証で差し替える
-    var isLauncher: (String?) -> Bool = LendRules.isLauncher
-    /// mycast にキー入力を貸しているか
-    var isLent: Bool { lendTimer != nil }
-    /// 貸している間、mycast のパネルを見張る（他のアプリのウィンドウが閉じたことを知らせる通知は無い）
-    private var lendTimer: Timer?
-    /// mycast のパネルが画面から消えた時刻
-    private var launcherGoneAt: Date?
     /// 画面ごとに覚えた位置とサイズ
     let frameStore: PanelFrameStore
     /// 最後にこちらで置いた位置と大きさ。これと違っていたら、人が動かした・大きさを変えたとみなして覚える
@@ -95,11 +84,6 @@ final class PanelController: NSObject, NSWindowDelegate {
         bridge.onDragRegions = { [weak self] rects in self?.panel.dragRegions = rects }
         bridge.onCaret = { [weak self] info in self?.caretDidChange(info) }
         panel.onDoubleClickDragRegion = { [weak self] in self?.toggleSize() }
-        NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
-        ) { [weak self] note in
-            self?.appDidActivate(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
-        }
     }
 
     private static func makePanel(style: PanelStyle) -> PopupPanel {
@@ -161,8 +145,8 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func show() {
         let front = NSWorkspace.shared.frontmostApplication
-        if LendRules.shouldRememberFront(isOwn: front?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
-                                         isLauncher: isLauncher(front?.bundleIdentifier)) {
+        if PanelRules.shouldRememberFront(isOwn: front?.processIdentifier == ProcessInfo.processInfo.processIdentifier,
+                                          isLauncher: PanelRules.isLauncher(front?.bundleIdentifier)) {
             previousApp = front
         }
         // 出ているときは動かさない（別の画面にマウスがあっても、今の場所のまま前に出すだけ）
@@ -185,6 +169,8 @@ final class PanelController: NSObject, NSWindowDelegate {
             // macOS 14 からの協調型のアクティベーションでは activate() だけだと断られることがある
             NSApp.activate(ignoringOtherApps: true)
         }
+        // 外のアプリにキーが移って下げていたレベルを戻す（windowDidBecomeKey でも戻すが、既に key のときは届かない）
+        panel.level = .floating
         panel.makeKeyAndOrderFront(nil)
         if wasHidden {
             bridge.send(["type": "appear"])
@@ -200,14 +186,12 @@ final class PanelController: NSObject, NSWindowDelegate {
 
     func hide(reason: HideReason) {
         guard isVisible else { return }
-        if isLent { endLend(reason: reason.rawValue) }
         // 動かしてすぐ隠したときも覚える
         flushFrameSave()
         pendingAnchor = nil
         panel.orderOut(nil)
-        if reason == .focusLost { lastFocusLostHideAt = Date() }
         var restored = "-"
-        if HideRules.shouldRestorePreviousApp(reason: reason, style: style),
+        if PanelRules.shouldRestorePreviousApp(reason: reason, style: style),
            let app = previousApp, !app.isTerminated {
             NSApp.yieldActivation(to: app)
             app.activate(options: [])
@@ -222,15 +206,16 @@ final class PanelController: NSObject, NSWindowDelegate {
         bridge.send(["type": "focus"])
     }
 
-    // MARK: - mycast に貸す
+    // MARK: - mycast から返ってくる
 
-    /// mycast から返ってきた（`memode://focus`・`memode://paste`）。key を取り直し、paste ならペーストボードの中身をエディタに貼る。
+    /// mycast（⌃L のランチャー。クリップボード履歴を持つ）から返ってきた（`memode://focus`・`memode://paste`）。
+    /// mycast が前に出るとパネルは key を失う（隠れずにレベルだけ下がる）。mycast が閉じて元のアプリを前面に戻したあと
+    /// これが届くので、key を取り直し、paste ならペーストボードの中身をエディタに貼る。
     /// 隠れていたら出すだけ（URL はブラウザのリンクからも叩けるので、勝手に中身を入れない）
     func takeBack(paste: Bool) {
         let wasVisible = isVisible
-        // key にすると windowDidBecomeKey で抜けてしまうので、その前に理由を付けて抜けておく
-        if isLent { endLend(reason: paste ? "paste" : "focus") }
         show()
+        Log.write("panel.take_back", "paste=\(paste) wasVisible=\(wasVisible)")
         guard paste else { return }
         guard wasVisible else {
             Log.write("panel.paste_skipped", "hidden")
@@ -255,94 +240,28 @@ final class PanelController: NSObject, NSWindowDelegate {
         }
     }
 
-    /// パネルが key を失ったときに決める（隠す・貸す・待つ）
-    private func decideOnResignKey(waited: Bool) {
-        guard isVisible, !panel.isKeyWindow, !isLent else { return }
+    /// パネルが key を失ったとき。隠さずに、キーが外のアプリに移っていればレベルを下げる（`PanelRules.idleLevel`）
+    private func lowerLevelIfKeyLeftApp() {
+        guard isVisible, !panel.isKeyWindow else { return }
         let keyWindow = NSApp.keyWindow
-        let decision = LendRules.onResignKey(
+        let left = PanelRules.keyLeftApp(
             keyWindowIsOurs: keyWindow != nil,
             hasAttachedSheet: panel.attachedSheet != nil,
-            appIsModal: NSApp.modalWindow != nil,
-            launcherPanelVisible: launcherPanelVisible(),
-            front: front(NSWorkspace.shared.frontmostApplication),
-            waited: waited)
-        Log.write("panel.resign_key", "decision=\(decision.rawValue) keyWindow=\(keyWindow.map { String(describing: type(of: $0)) } ?? "none") front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")")
-        switch decision {
-        case .keep:
-            break
-        case .hide:
-            hide(reason: .focusLost)
-        case .lend:
-            startLend()
-        case .wait:
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.decideOnResignKey(waited: true) }
-        }
-    }
-
-    private func startLend() {
-        launcherGoneAt = nil
-        let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in self?.lendTick() }
-        RunLoop.main.add(timer, forMode: .common)
-        lendTimer = timer
-        Log.write("panel.lend", "home=\(previousApp?.bundleIdentifier ?? "-")")
-    }
-
-    private func endLend(reason: String) {
-        lendTimer?.invalidate()
-        lendTimer = nil
-        launcherGoneAt = nil
-        Log.write("panel.lend_end", "reason=\(reason)")
-    }
-
-    private func lendTick() {
-        guard isLent else { return }
-        let result = LendRules.tick(launcherPanelVisible: launcherPanelVisible(), goneAt: launcherGoneAt, now: Date())
-        launcherGoneAt = result.goneAt
-        if result.hide {
-            endLend(reason: "timeout")
-            hide(reason: .focusLost)
-        }
-    }
-
-    private func appDidActivate(_ app: NSRunningApplication?) {
-        guard isLent, LendRules.shouldHideOnActivate(front(app)) else { return }
-        endLend(reason: "other_app:\(app?.bundleIdentifier ?? "-")")
-        hide(reason: .focusLost)
-    }
-
-    private func front(_ app: NSRunningApplication?) -> LendRules.Front {
-        guard let app else { return .home }
-        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier { return .own }
-        if isLauncher(app.bundleIdentifier) { return .launcher }
-        if app.processIdentifier == previousApp?.processIdentifier { return .home }
-        return .other
-    }
-
-    private func launcherPanelVisible() -> Bool {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return false }
-        var bundleIDs: [pid_t: String?] = [:]
-        return list.contains { info in
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t,
-                  let bounds = (info[kCGWindowBounds as String] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }) else { return false }
-            let layer = info[kCGWindowLayer as String] as? Int ?? 0
-            // レイヤーで外せるものは、アプリを引く前に外す
-            guard layer == LendRules.floatingLayer else { return false }
-            let id = bundleIDs[pid] ?? NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
-            bundleIDs[pid] = id
-            return LendRules.isLauncherPanel(ScreenWindow(bundleID: id, layer: layer, size: bounds.size), isLauncher: isLauncher)
-        }
+            appIsModal: NSApp.modalWindow != nil)
+        if left { panel.level = NSWindow.Level(rawValue: PanelRules.idleLevel) }
+        Log.write("panel.resign_key", "left_app=\(left) level=\(panel.level.rawValue) keyWindow=\(keyWindow.map { String(describing: type(of: $0)) } ?? "none") front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-")")
     }
 
     // MARK: - NSWindowDelegate
 
     func windowDidResignKey(_ notification: Notification) {
         // キーの移り先が決まるのを待ってから判断する
-        DispatchQueue.main.async { [weak self] in self?.decideOnResignKey(waited: false) }
+        DispatchQueue.main.async { [weak self] in self?.lowerLevelIfKeyLeftApp() }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        // mycast が開いたままパネルをクリックした等。mycast からは何も返ってこない
-        if isLent { endLend(reason: "key") }
+        // パネルをクリックして戻ってきた・mycast から返ってきた等
+        panel.level = .floating
     }
 
     func windowDidMove(_ notification: Notification) {

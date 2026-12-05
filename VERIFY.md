@@ -12,12 +12,17 @@
 ```sh
 mise run build
 D=$(mktemp -d); mkdir -p "$D/home"; L=~/Library/Logs/memode-dev/memode.log; : > "$L"; mise run stop
-open -g build/Build/Products/Debug/Memode-dev.app --args --selftest --selftest-quit --data-dir "$D" --index-home "$D/home"
-for i in $(seq 1 160); do grep -q 'app.terminate' "$L" && break; sleep 0.5; done
+mkdir -p "$D/xdg"
+open -g --env GIT_CONFIG_GLOBAL=/dev/null --env GIT_CONFIG_NOSYSTEM=1 --env XDG_CONFIG_HOME="$D/xdg" \
+  build/Build/Products/Debug/Memode-dev.app --args --selftest --selftest-quit --data-dir "$D" --index-home "$D/home"
+for i in $(seq 1 300); do grep -q 'app.terminate' "$L" && break; sleep 0.5; done
 grep -E 'NG|selftest.done|app.terminate|flush_timeout|js\.' "$L"
 ```
 
 - `selftest.done ... ng=0` と `app.terminate flushed`（終了時に最後のセッションを書き終えてから終わった）が出れば通っている
+- `--env` の 3 つは、Cmd+P の一覧で回す git に本物の `~/.gitconfig`・`~/.config/git/ignore` を読ませないため。どちらも Dropbox へのリンクなので、
+  dev 版に Dropbox の許可が無いと「“Memode-dev.app”が“Dropbox”で管理されているファイルにアクセスしようとしています」の確認が出て、
+  git が返事待ちで止まる（`cmd_p_*` まで進んで止まる・`pgrep -fl "git -C"` に `git init` や `ls-files` が残る。2026-12-05 に mini で実例）
 
 - 確かめている項目: シンタックスハイライト・worker が動く・言語の判定（拡張子・ファイル名・shebang）と JSON・TOML（ini）・ignore・diff の色付け・長い行の折り返し（英字・日本語だけの行）・Cmd+Opt+↓ でカーソルが増える・Esc で戻る・Opt+↓ で行が動く・
   Cmd+N/P/S/Shift+S/W/1・Ctrl+Tab・Cmd+Opt+←→・Cmd+\ がメニューに届く・Cmd+A/C/X/V・Cmd+O のファイル選択画面がポップアップより前に出る・
@@ -38,11 +43,12 @@ grep -E 'NG|selftest.done|app.terminate|flush_timeout|js\.' "$L"
   ファイルを開く（Cmd+O・Cmd+P のあいまい検索・memode:// で記号入りのパス・無いパス・ディレクトリの登録・相対パスは無視）。ファイル選択だけは飛ばす（`openPathOverride`）。
   Cmd+P の一覧は偽のホームに「入るもの（Dropbox・深い隠しディレクトリ・git の未コミット）」と「入らないもの（OrbStack・Library・
   ホーム直下の隠しディレクトリ・node_modules・.gitignore・.ssh）」を作って確かめる
-  mycast への受け渡し（`handoff_*`）: 動いている別のアプリ（ふつうは Finder）を mycast とみなして前面にし、元のアプリを前面に戻してから
-  `memode-dev://focus`・`paste` を Launch Services 経由（前面にしない開き方）で自分に送る。貸している間一度も隠れない・key に戻る・ペーストボードの文字列が入る・
-  3 つ目のアプリが前面になったら隠れる・mycast のパネルが無いまま 2.5 秒で隠れる。**途中で Finder ともう 1 つのアプリが前面に出る**（元のアプリ・Finder 以外の
-  ふつうのアプリが 1 つは動いている必要がある。無ければ `handoff_setup NG`）
-- 日本語入力（IME）・全画面アプリの上に出るか・実際のキーボードからのダブルタップ・外のクリックで隠れるか・
+  右上の × で隠れる（`close_button_hides`。× は掴んで動かせる場所に入らない、も `drag_region` で見る）・
+  外のアプリが前面になっても隠れない（`focus_lost_stays`）と mycast への受け渡し（`handoff_*`）: 動いている別のアプリ（ふつうは Finder）を前面にし、
+  元のアプリを前面に戻してから `memode-dev://focus`・`paste` を Launch Services 経由（前面にしない開き方）で自分に送る。
+  外にいる間（前は 2.5 秒で隠れていたので 3.5 秒見る）一度も隠れない・そのあいだレイヤーが 2（mycast が見るのと同じ `CGWindowListCopyWindowInfo` の値）・
+  key に戻るとレイヤー 3・ペーストボードの文字列が入る。**途中で Finder が前面に出る**（元のアプリと Finder が要る。無ければ `handoff_setup NG`）
+- 日本語入力（IME）・全画面アプリの上に出るか・実際のキーボードからのダブルタップ・外のクリックで隠れずに手前に残るか・
   タブバーの空きを実際に掴んで動かせるか（タブの上を押したらタブが切り替わるか）は、自走では確かめられない。人が試す
 
 ## 再起動後の復元（`--selftest-restore`）
@@ -111,10 +117,11 @@ osascript -e 'quit app "mycast Dev"'; mise run stop
 
 人が試すもの（常用版どうし、または dev 版どうし。dev 版で試すときは常用版の memode を止める。左 Shift のダブルタップで両方出る）:
 
-- memode で入力中に ⌃L（dev は ⌃⌥L）→ `c` → 履歴で Enter → memode のカーソル位置に入る。memode は隠れない。ログに `panel.lend` → `panel.lend_end reason=paste` → `panel.paste focused=true sent=true`
-- ⌃L → Esc / ⌃L 再押下 / ⌘Enter → memode にそのまま打てる（`lend_end reason=focus`）
-- ⌃L → 他のアプリをクリック → memode も隠れる（`lend_end reason=other_app:…`）。元のアプリをクリックしたときは 2.5 秒後に隠れる（`reason=timeout`）
-- ⌃L を開いたまま memode のパネルをクリック → memode に打てる（`reason=key`）
+- memode で入力中に ⌃L（dev は ⌃⌥L）→ `c` → 履歴で Enter → memode のカーソル位置に入る。memode は隠れない。ログに `panel.resign_key left_app=true level=2` → `panel.take_back paste=true` → `panel.paste focused=true sent=true`
+- ⌃L → Esc / ⌃L 再押下 / ⌘Enter → memode にそのまま打てる（`panel.take_back paste=false`）
+- ⌃L → 他のアプリをクリック → memode は隠れず手前に残る。memode をクリックすれば打てる
+- memode を出したまま他のアプリ（Safari 等）をクリックして打ち、⌃L → 履歴で Enter → そのアプリに入る（memode には入らない。mycast のログが `return_to=-`）
+- ⌃L を開いたまま memode のパネルをクリック → memode に打てる
 - 絵文字（⌃⌘Space）から貼っても同じ。memode を出していないときの ⌃L は今まで通り元のアプリに貼る
 - 日本語入力のまま ⌃L → 貼ったあと memode の入力ソースが日本語に戻っている
 
@@ -166,6 +173,8 @@ mise run test   # ダブルタップの判定・隠す決まり・ファイル�
 ```
 
 アプリを起動しないので、dev 版が動いていても回せる。
+`xctest (…) encountered an error (The test runner timed out while preparing to run tests.)` で止まるときは（2026-12-05 に mini で 2 回続いた。原因は未調査）、
+ビルド済みのテストを直接回すと通る: `xcrun xctest build/Build/Products/Debug/memodeTests.xctest 2>&1 | grep -E 'failed|Executed' | tail -3`
 
 ## 見た目の確認（スクリーンショット）
 

@@ -37,9 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.mainMenu = MainMenu.build(target: self, action: #selector(menuAction(_:)))
         panelController = PanelController(style: PanelStyle.current, frameStore: PanelFrameStore(directory: AppInfo.dataDirectory))
         panelController.bridge.onAction = { [weak self] raw in
-            // 最後のタブを閉じた（JS の workspace.ts）。メニューの操作ではないのでここで受ける
+            // 最後のタブを閉じた（JS の workspace.ts）・右上の ×（main.ts）。メニューの操作ではないのでここで受ける
             if raw == "hide_panel" {
                 self?.panelController.hide(reason: .lastTabClosed)
+                return
+            }
+            if raw == "close_panel" {
+                self?.panelController.hide(reason: .closeButton)
                 return
             }
             guard let action = MainMenu.Action(rawValue: raw) else { return }
@@ -175,10 +179,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func togglePanel(_ sender: Any?) {
-        // メニューバーを押した操作でフォーカスが外れて隠れた直後なら、出し直さない（隠すつもりで押している）
-        if !panelController.isVisible, let at = panelController.lastFocusLostHideAt, Date().timeIntervalSince(at) < 0.5 {
-            return
-        }
         panelController.toggle()
     }
 

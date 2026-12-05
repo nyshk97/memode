@@ -10,6 +10,11 @@
   `memode-editor://app/` という独自の URL スキームで読む（`file://` だと Monaco の worker が動かない）
 - Swift ⇄ JS のやり取りは `web/src/bridge.ts`（`EditorHost`）だけを通す。エディタは Monaco に決定済み（日本語入力をユーザーが確認。2026-10-01）
 - パネルは nonactivating（前面のアプリを切り替えずにキー入力だけ受ける）。activating への切り替えは dev 版のメニューに残してある
+- 隠すのは自分で隠したときだけ（左 Shift のダブルタップ・右上の ×・メニューの「表示 / 隠す」・空のメモを閉じた・アップデートの確認。`HideReason`）。
+  外のアプリにフォーカスが移っても隠さない（外のものをコピーして貼る途中で消えないように。2026-12-05）。
+  その代わり、キーが外のアプリに移ったらレベルを `.floating`（3）から `PanelRules.idleLevel`（2）に下げ、key に戻ったら 3 に戻す。
+  ふつうのウィンドウより上なので画面の手前には残る。レイヤー 3 は mycast への「memode に入力がある」の印（下の mycast の段落）。
+  右上の × は `#close-panel`（`main.ts`）で、掴んで動かせる場所（`dragregions.ts`）から外してある
 - 見た目は半透明（2026-10-01 にモックから「G. Layer」を選んだ）。パネルの下地は NSVisualEffectView（`.hudWindow`・`state = .active`。
   nonactivating なので既定のままだと非アクティブの灰色になる）で、WKWebView はその上に載る。ページは枠に薄い色だけ塗り、
   文字を書く面（`.editor-host`）だけ濃い板にする。Monaco のテーマは背景を透明にしてある（`languagedefs.ts`）
@@ -40,11 +45,12 @@
   無ければ中央に 80%）、`compact` は小さいときの大きさだけ。メニューバーとメインメニューの「ウィンドウの位置とサイズを元に戻す」で両方消す。
   掴んで動かせるのはタブバーのタブの右の空きだけ。JS（`dragregions.ts`）がその矩形を送っておき、Swift の `PopupPanel.sendEvent` が
   mousedown のときに判定して `performDrag` する（mousedown を JS から回してからでは間に合わない）
-- mycast（`~/mycast`。⌃L のランチャー。クリップボード履歴を持つ）との受け渡し: パネルは key を失うと隠れるが、移り先が mycast なら隠さず
-  「貸している」状態で待つ（`LendRules`・`PanelController` の `decideOnResignKey`）。mycast が閉じて元のアプリを前面に戻したあと
+- mycast（`~/mycast`。⌃L のランチャー。クリップボード履歴を持つ）との受け渡し: mycast は ⌃L の時点で「レイヤー 3（`.floating`）の memode の
+  ウィンドウが画面に出ているか」を見て、出ていれば戻り先を memode にする（mycast の `MemodeHandoff`）。memode は key のときだけレイヤー 3 に
+  いるので（上の段落）、Safari 等で打っている最中の ⌃L は今まで通りそのアプリに貼る。mycast が閉じて元のアプリを前面に戻したあと
   `memode://paste`（ペーストボードの中身を貼る）・`memode://focus` を送ってくるので、key を取り直す（`takeBack`）。
-  mycast のパネルは別のアプリのウィンドウなので、通知が無く、貸している間はウィンドウ一覧（`CGWindowListCopyWindowInfo`）を 0.2 秒ごとに見る。
-  消えてから 2.5 秒返ってこない・mycast と元のアプリ以外が前面になったら隠れる。mycast 側は「⌃L の時点で memode のパネルが出ていたか」で戻り先を決める。
+  **memode のレベルを変えるときは mycast の判定も合わせる**（key のときに 3 でなくなると mycast から貼れなくなり、key でないときに 3 だと外のアプリへの貼り付けが memode に入る）。
+  前は外にフォーカスが移ると隠れていたので、mycast に移ったときだけ隠さずに待つ「貸し借り」があった（2026-12-05 に外した）。
   リリースは memode を先に出す（mycast だけ新しいと `paste` を古い memode が無視して、貼り付けが黙って消える）
 - メニューの操作は Swift の `AppDelegate.perform` を通り、タブと分割に関わるものは `{type: "command"}` として JS に送る
 - `web/src/monaco.generated.ts` は `web/scripts/gen-monaco-entry.mjs` が毎回作る（言語サービスを除いた Monaco の読み込み口。gitignore）

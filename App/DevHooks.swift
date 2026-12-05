@@ -260,6 +260,14 @@ final class SelfTest {
         check("appear_animation", panel.panel.alphaValue == 1 && appeared == true,
               "alpha=\(panel.panel.alphaValue) bodyAppear=\(String(describing: appeared))")
 
+        // 6a. 右上の × で隠れる（中身はそのまま）
+        let visibleBeforeClose = panel.isVisible
+        _ = try? await panel.webView.evaluateJavaScript("document.getElementById('close-panel').click(); true")
+        await sleep(0.5)
+        check("close_button_hides", visibleBeforeClose && !panel.isVisible, "before=\(visibleBeforeClose) visible=\(panel.isVisible)")
+        panel.show()
+        await sleep(0.8)
+
         // 6b. 掴んで動かせる場所・位置と大きさを覚える・元に戻す
         await windowFrame()
 
@@ -803,33 +811,31 @@ final class SelfTest {
         check("url_relative_ignored", tabsAfter == tabsBefore, "tabs=\(tabsBefore)->\(tabsAfter)")
     }
 
-    /// mycast の代わりに別のアプリ（ふつうは Finder）を前面にして、キー入力を外へ移す（mycast と同じく、別のアプリが前面になってパネルが key を失う）。
-    /// そのアプリを mycast とみなす（mycast のパネルは無いので、貸したらすぐ「mycast のパネルが消えた」になり、2.5 秒で隠れる）。
+    /// パネルの今のレイヤー（mycast が CGWindowListCopyWindowInfo で見るのと同じ値）
+    private func panelLayer() -> Int? {
+        onscreenWindowOrder().first { $0.number == panel.panel.windowNumber }?.layer
+    }
+
+    /// 外のアプリにキーが移っても隠れないこと（外のものをコピーして貼る途中で消えない）と、mycast からの受け渡し。
+    /// mycast の代わりに別のアプリ（ふつうは Finder）を前面にして、キー入力を外へ移す。
     /// 返すときも mycast と同じく、元のアプリ（出したときの前面）を前面に戻してから URL を送る
     private func handoff() async {
         let own = ProcessInfo.processInfo.processIdentifier
-        let original = panel.isLauncher
         panel.show()
         await sleep(0.6)
         let home = panel.previousApp
         let candidates = NSWorkspace.shared.runningApplications.filter {
             $0.activationPolicy == .regular && !$0.isHidden && $0.processIdentifier != own && $0.processIdentifier != home?.processIdentifier
-                && !original($0.bundleIdentifier) && $0.bundleURL != nil
+                && $0.bundleURL != nil
         }.sorted { ($0.bundleIdentifier == "com.apple.finder" ? 0 : 1) < ($1.bundleIdentifier == "com.apple.finder" ? 0 : 1) }
-        guard let home, !home.isTerminated, candidates.count >= 2 else {
+        guard let home, !home.isTerminated, let stand = candidates.first else {
             check("handoff_setup", false, "home=\(home?.bundleIdentifier ?? "nil") candidates=\(candidates.compactMap(\.bundleIdentifier))")
             return
         }
-        // 1 つ目を mycast の代わり、2 つ目を「mycast でも元のアプリでもないアプリ」にする
-        let stand = candidates[0], other = candidates[1]
-        panel.isLauncher = { $0 == stand.bundleIdentifier || original($0) }
         var hides = 0
         let onHide = panel.onHide
         panel.onHide = { hides += 1; onHide?() }
-        defer {
-            panel.isLauncher = original
-            panel.onHide = onHide
-        }
+        defer { panel.onHide = onHide }
         func activate(_ url: URL?) async {
             guard let url else { return }
             _ = try? await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
@@ -850,29 +856,41 @@ final class SelfTest {
             }
             return always
         }
-        /// mycast を開く → 閉じて元のアプリを前面に戻す、までを真似る。貸している間ずっと出ていたか・貸していたか・key でなかったかを返す
-        func lendAndReturn() async -> (stayed: Bool, lent: Bool, keyWhileLent: Bool) {
+        /// 外のアプリを前面にする → 元のアプリを前面に戻す、までを真似る（mycast を開いて閉じたときの並び）。
+        /// 外にいる間ずっと出ていたか・key でなかったか・そのときのレイヤーを返す
+        func leaveAndReturn() async -> (stayed: Bool, keyOutside: Bool, layerOutside: Int?) {
             await activate(stand.bundleURL)
             var stayed = await watchVisible(1.0)
-            let lent = panel.isLent
             let key = panel.panel.isKeyWindow
+            let layer = panelLayer()
             await activate(home.bundleURL)
             stayed = await watchVisible(0.4) && stayed
-            return (stayed, lent, key)
+            return (stayed, key, layer)
         }
-        Log.write("selftest.handoff_apps", "home=\(home.bundleIdentifier ?? "?") stand=\(stand.bundleIdentifier ?? "?") other=\(other.bundleIdentifier ?? "?")")
+        Log.write("selftest.handoff_apps", "home=\(home.bundleIdentifier ?? "?") stand=\(stand.bundleIdentifier ?? "?")")
+        let floating = NSWindow.Level.floating.rawValue
 
-        // ① 貸してから focus が届くまで一度も隠れず、そのあと key に戻る
+        // ① key のときはレイヤー 3（mycast は「memode に入力がある」と読む）。外のアプリが前面になっても隠れず、
+        //    レイヤーが 3 より下に下がる（mycast から貼ったものは外のアプリに入る）。前は 2.5 秒で隠れていたので、それより長く見る
+        let layerWhileKey = panelLayer()
         hides = 0
-        var r = await lendAndReturn()
+        await activate(stand.bundleURL)
+        let stayed = await watchVisible(3.5)
+        let keyOutside = panel.panel.isKeyWindow
+        let layerOutside = panelLayer()
+        check("focus_lost_stays", layerWhileKey == floating && stayed && hides == 0 && !keyOutside && layerOutside == PanelRules.idleLevel,
+              "layerWhileKey=\(String(describing: layerWhileKey)) stayed=\(stayed) hides=\(hides) keyOutside=\(keyOutside) layerOutside=\(String(describing: layerOutside))")
+        await activate(home.bundleURL)
+        await sleep(0.4)
+
+        // ② focus が届くと key に戻り、レイヤーも 3 に戻る
         await openSelf("focus")
         await sleep(0.8)
         var state = await panel.bridge.debugState()
-        check("handoff_focus", r.stayed && hides == 0 && r.lent && !r.keyWhileLent && panel.panel.isKeyWindow && !panel.isLent
-              && (state?["focused"] as? Bool) == true,
-              "stayed=\(r.stayed) hides=\(hides) lent=\(r.lent) keyWhileLent=\(r.keyWhileLent) key=\(panel.panel.isKeyWindow) lentAfter=\(panel.isLent) focused=\(String(describing: state?["focused"]))")
+        check("handoff_focus", panel.isVisible && panel.panel.isKeyWindow && panelLayer() == floating && (state?["focused"] as? Bool) == true,
+              "visible=\(panel.isVisible) key=\(panel.panel.isKeyWindow) layer=\(String(describing: panelLayer())) focused=\(String(describing: state?["focused"]))")
 
-        // ② key でない状態から paste を受けると、ペーストボードの文字列がエディタに入る（ユーザーのクリップボードは最後に戻す）
+        // ③ key でない状態から paste を受けると、ペーストボードの文字列がエディタに入る（ユーザーのクリップボードは最後に戻す）
         panel.bridge.send(["type": "setContent", "value": ""])
         await sleep(0.3)
         let saved = savePasteboard()
@@ -880,35 +898,14 @@ final class SelfTest {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(marker, forType: .string)
         hides = 0
-        r = await lendAndReturn()
+        let r = await leaveAndReturn()
         await openSelf("paste")
         await sleep(1.0)
         state = await panel.bridge.debugState()
         restorePasteboard(saved)
-        check("handoff_paste", r.stayed && hides == 0 && r.lent && !r.keyWhileLent && (state?["value"] as? String) == marker && panel.panel.isKeyWindow,
-              "stayed=\(r.stayed) hides=\(hides) lent=\(r.lent) keyWhileLent=\(r.keyWhileLent) key=\(panel.panel.isKeyWindow) pasted=\((state?["value"] as? String) == marker)")
-
-        // ③ 貸している間に mycast でも元のアプリでもないアプリが前面になったら隠れる
-        hides = 0
-        await activate(stand.bundleURL)
-        await sleep(0.8)
-        let lent = panel.isLent
-        await activate(other.bundleURL)
-        await sleep(0.8)
-        check("handoff_other_app_hides", lent && !panel.isVisible && hides == 1, "lent=\(lent) visible=\(panel.isVisible) hides=\(hides)")
-
-        // ④ 貸したまま mycast のパネルが無い（閉じた）状態が 2.5 秒続いたら隠れる
-        await activate(home.bundleURL)
-        panel.show()
-        await sleep(0.6)
-        hides = 0
-        await activate(stand.bundleURL)
-        await sleep(0.8)
-        let lentBeforeTimeout = panel.isLent && panel.isVisible
-        await sleep(2.6)
-        check("handoff_timeout_hides", lentBeforeTimeout && !panel.isVisible && !panel.isLent && hides == 1,
-              "lentBefore=\(lentBeforeTimeout) visible=\(panel.isVisible) lent=\(panel.isLent) hides=\(hides)")
-        await activate(home.bundleURL)
+        check("handoff_paste", r.stayed && hides == 0 && !r.keyOutside && r.layerOutside == PanelRules.idleLevel
+              && (state?["value"] as? String) == marker && panel.panel.isKeyWindow,
+              "stayed=\(r.stayed) hides=\(hides) keyOutside=\(r.keyOutside) layerOutside=\(String(describing: r.layerOutside)) key=\(panel.panel.isKeyWindow) pasted=\((state?["value"] as? String) == marker)")
         panel.show()
         await sleep(0.6)
     }
@@ -1014,23 +1011,32 @@ final class SelfTest {
         let regions = p.dragRegions
         let tab = (try? await web.evaluateJavaScript(
             "(() => { const r = document.querySelector('.tab').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")) as? [Double]
-        // 分割していればタブバーごとに 1 つ。最後のものはウィンドウの右端まで
-        if let r = regions.first, let last = regions.last, let t = tab, t.count == 4 {
+        func closeRect() async -> [Double]? {
+            (try? await web.evaluateJavaScript(
+                "(() => { const r = document.getElementById('close-panel').getBoundingClientRect(); return [r.left, r.top, r.width, r.height]; })()")) as? [Double]
+        }
+        let close = await closeRect()
+        // 分割していればタブバーごとに 1 つ。最後のものは右上の × の手前まで（× は掴む場所に入れない）
+        if let r = regions.first, let last = regions.last, let t = tab, t.count == 4, let c = close, c.count == 4 {
             let empty = p.isDragRegion(toWindow(r.midX, r.midY))
             let onTab = p.isDragRegion(toWindow(t[0] + t[2] / 2, t[1] + t[3] / 2))
             let editor = p.isDragRegion(toWindow(r.midX, r.maxY + 40))
-            check("drag_region", abs(last.maxX - web.bounds.width) <= 1 && r.minX >= t[0] + t[2] - 1 && empty && !onTab && !editor,
-                  "regions=\(regions) tab=\(t) width=\(web.bounds.width) empty=\(empty) onTab=\(onTab) editor=\(editor)")
+            let onClose = p.isDragRegion(toWindow(c[0] + c[2] / 2, c[1] + c[3] / 2))
+            let closeAtRight = c[0] + c[2] >= web.bounds.width - 20
+            check("drag_region", last.maxX <= c[0] + 1 && last.maxX >= c[0] - 12 && closeAtRight && r.minX >= t[0] + t[2] - 1
+                  && empty && !onTab && !editor && !onClose,
+                  "regions=\(regions) tab=\(t) close=\(c) width=\(web.bounds.width) empty=\(empty) onTab=\(onTab) editor=\(editor) onClose=\(onClose)")
         } else {
-            check("drag_region", false, "regions=\(regions) tab=\(String(describing: tab))")
+            check("drag_region", false, "regions=\(regions) tab=\(String(describing: tab)) close=\(String(describing: close))")
         }
         // 大きさを変えると、掴める場所も送り直される
         let before = p.frame
         p.setFrame(NSRect(x: before.minX, y: before.minY, width: before.width - 200, height: before.height), display: true)
         await sleep(0.6)
         let resized = p.dragRegions.last
-        check("drag_region_follows_resize", resized.map { abs($0.maxX - web.bounds.width) <= 1 } ?? false,
-              "region=\(String(describing: resized)) width=\(web.bounds.width)")
+        let closeAfter = await closeRect()
+        check("drag_region_follows_resize", resized.flatMap { r in closeAfter.map { r.maxX <= $0[0] + 1 && r.maxX >= $0[0] - 12 && $0[0] + $0[2] >= web.bounds.width - 20 } } ?? false,
+              "region=\(String(describing: resized)) close=\(String(describing: closeAfter)) width=\(web.bounds.width)")
 
         await windowSize()
     }

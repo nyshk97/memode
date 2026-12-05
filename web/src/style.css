@@ -116,6 +116,27 @@ body.appear {
 #groups.split .group + .group .tabbar {
   padding-left: 8px;
 }
+/* 右端のタブバーは、ウィンドウの右上の ×（#close-panel）の分だけ手前で終える */
+.group:last-child .tabbar {
+  margin-right: 34px;
+}
+/* ウィンドウを隠す ×。外をクリックしても隠れないので、マウスで隠す入口（タブの × と同じ高さに置く） */
+#close-panel {
+  position: fixed;
+  top: 11px;
+  right: 9px;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  color: var(--tab-fg);
+}
+#close-panel:hover {
+  background: var(--chip-bg);
+  color: var(--tab-active-fg);
+}
 .tab {
   flex: none;
   display: flex;

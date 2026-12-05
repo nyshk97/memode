@@ -58,6 +58,12 @@ workspace.onViewChange = () => caret.update();
 dragRegions.update();
 caret.update();
 
+// 右上の ×。ウィンドウを隠す（中身はそのまま。左 Shift のダブルタップと同じ）。
+// mousedown を止めておくのは、押した瞬間にエディタのフォーカスが外れないようにするため（出し直したときにカーソルへ戻る）
+const closePanel = document.getElementById("close-panel")!;
+closePanel.addEventListener("mousedown", (e) => e.preventDefault());
+closePanel.addEventListener("click", () => post({ type: "action", action: "close_panel" }));
+
 // ステータスバーの「元に戻す」。ウィンドウの位置とサイズを既定に戻す（メニューの同じ項目と同じ経路）
 document.getElementById("status-reset-frame")!.addEventListener("click", () => {
   post({ type: "action", action: "reset_window_frame" });
