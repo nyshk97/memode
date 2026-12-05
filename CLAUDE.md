@@ -89,6 +89,9 @@
 - Sparkle の EdDSA 鍵は keychain の account `memode`。控えは `~/Library/CloudStorage/Dropbox/secrets/sparkle-ed25519-memode-private.key`。
   keychain に無ければ `release.sh` はこの控えで署名する（`SPARKLE_KEY_FILE` で差し替え可。アプリの公開鍵と合うかを先に確かめる）。
   Mac mini では会話が読む秘密を keychain に置かない決まりなので、mini からのリリースはこちらを通る
+- リリースしたマシンで常用版を `brew upgrade --cask --greedy nyshk97/tap/memode` で上げると、brew が bundle id で起動し直すので、
+  `build/Build/Products/Release/Memode.app`（同じ bundle id・同じ版）の方が起動することがある（2026-12-05）。`pgrep -fl "MacOS/Memode$"` で
+  `/Applications` の方か確かめ、違えば終了して `/usr/bin/open /Applications/Memode.app`
 - 署名の ID は `scripts/gen-signing-xcconfig.sh` が keychain から決める（public リポジトリなので Team ID もハッシュも書かない）
 - アイコンは `mise run icon`（`scripts/make-icon.swift`）で作り直す。生成した PNG はコミットする
 - 常用版（Memode）と dev 版（Memode-dev）を同時に動かすと、左 Shift のダブルタップで両方が反応する。開発しないときは dev 版を止める
